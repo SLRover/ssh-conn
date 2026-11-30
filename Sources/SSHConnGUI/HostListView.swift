@@ -8,9 +8,9 @@ struct HostListView: View {
     @Bindable var model: HostListModel
 
     @State private var groupFilter: GroupFilter? = .all
-    @State private var selection: ServerConfig.ID?
+    @State private var selection: Set<ServerConfig.ID> = []
     @State private var editorDraft: HostDraft?
-    @State private var pendingDeletion: ServerConfig?
+    @State private var pendingDeletion: [ServerConfig]?
     @State private var isAddingGroup = false
     @State private var pendingGroupDeletion: String?
     @State private var dropTarget: GroupFilter?
@@ -59,7 +59,7 @@ struct HostListView: View {
         .sheet(item: $editorDraft) { draft in
             HostEditorView(draft: draft, hosts: model.hosts, groups: model.groupNames) { edited in
                 try model.save(edited)
-                selection = edited.name.trimmed
+                selection = [edited.name.trimmed]
             }
         }
         .alert(
@@ -74,7 +74,7 @@ struct HostListView: View {
             Text(errorState?.message ?? "")
         }
         .confirmationDialog(
-            "Удалить хост '\(pendingDeletion?.name ?? "")'?",
+            deleteDialogTitle,
             isPresented: Binding(
                 get: { pendingDeletion != nil },
                 set: { if !$0 { pendingDeletion = nil } }
@@ -84,7 +84,7 @@ struct HostListView: View {
             Button("Удалить", role: .destructive) { deletePending() }
             Button("Отмена", role: .cancel) { pendingDeletion = nil }
         } message: {
-            Text("Запись будет удалена из \(model.configURL.path). Действие нельзя отменить.")
+            Text(deleteDialogMessage)
         }
         .confirmationDialog(
             "Удалить группу '\(pendingGroupDeletion ?? "")'?",
@@ -104,7 +104,7 @@ struct HostListView: View {
             model.reload()
         }
         .onChange(of: groupFilter) { _, _ in
-            selection = nil
+            selection = []
         }
         .onChange(of: model.groupNames) { _, _ in
             normalizeGroupFilter()
@@ -291,16 +291,22 @@ struct HostListView: View {
                 .width(min: 120, ideal: 200)
         }
         .contextMenu(forSelectionType: ServerConfig.ID.self) { ids in
-            if let server = server(in: ids) {
+            let selected = servers(in: ids)
+            if selected.count == 1, let server = selected.first {
                 Button("Подключиться") { connect(server) }
                 Button("Изменить…") { editorDraft = HostDraft(config: server) }
                 Divider()
-                Button("Удалить…", role: .destructive) { pendingDeletion = server }
+                moveToGroupMenu(for: selected)
+                Divider()
+                Button("Удалить…", role: .destructive) { pendingDeletion = selected }
+            } else if selected.count > 1 {
+                moveToGroupMenu(for: selected)
+                Divider()
+                Button("Удалить \(selected.count) хостов…", role: .destructive) { pendingDeletion = selected }
             }
         } primaryAction: { ids in
-            if let server = server(in: ids) {
-                connect(server)
-            }
+            guard ids.count == 1, let server = server(in: ids) else { return }
+            connect(server)
         }
     }
 
@@ -368,6 +374,11 @@ struct HostListView: View {
         }
 
         ToolbarItem {
+            moveToGroupMenu(for: selectedHosts)
+                .help("Переместить выбранные хосты в группу")
+        }
+
+        ToolbarItem {
             Button {
                 editorDraft = newDraft()
             } label: {
@@ -379,11 +390,11 @@ struct HostListView: View {
 
         ToolbarItem {
             Button {
-                pendingDeletion = selectedHost
+                pendingDeletion = selectedHosts
             } label: {
                 Label("Удалить", systemImage: "trash")
             }
-            .disabled(selectedHost == nil)
+            .disabled(selectedHosts.isEmpty)
         }
 
         ToolbarItem {
@@ -396,9 +407,45 @@ struct HostListView: View {
         }
     }
 
+    /// Меню выбора группы для массового перемещения хостов.
+    @ViewBuilder
+    private func moveToGroupMenu(for hosts: [ServerConfig]) -> some View {
+        Menu {
+            Button("Без группы") { moveSelectedHosts(hosts, to: nil) }
+            Divider()
+            ForEach(model.groupNames, id: \.self) { name in
+                Button(name) { moveSelectedHosts(hosts, to: name) }
+            }
+        } label: {
+            Label("Переместить", systemImage: "folder.badge.plus")
+        }
+        .disabled(hosts.isEmpty)
+    }
+
     private var selectedHost: ServerConfig? {
-        guard let selection else { return nil }
-        return displayedHosts.first { $0.id == selection }
+        guard selection.count == 1, let id = selection.first else { return nil }
+        return displayedHosts.first { $0.id == id }
+    }
+
+    private var selectedHosts: [ServerConfig] {
+        displayedHosts.filter { selection.contains($0.id) }
+    }
+
+    private var deleteDialogTitle: String {
+        guard let pending = pendingDeletion else { return "" }
+        if pending.count == 1 {
+            return "Удалить хост '\(pending[0].name)'?"
+        }
+        return "Удалить \(pending.count) хостов?"
+    }
+
+    private var deleteDialogMessage: String {
+        guard let pending = pendingDeletion else { return "" }
+        if pending.count == 1 {
+            return "Запись будет удалена из \(model.configURL.path). Действие нельзя отменить."
+        }
+        let names = pending.map(\.name).joined(separator: ", ")
+        return "Записи \(names) будут удалены из \(model.configURL.path). Действие нельзя отменить."
     }
 
     /// Пункт «Без группы» служит и целью для перетаскивания, поэтому он виден,
@@ -440,6 +487,10 @@ struct HostListView: View {
         return displayedHosts.first { $0.id == id }
     }
 
+    private func servers(in ids: Set<ServerConfig.ID>) -> [ServerConfig] {
+        displayedHosts.filter { ids.contains($0.id) }
+    }
+
     private func connectSelected() {
         if let server = selectedHost {
             connect(server)
@@ -478,16 +529,23 @@ struct HostListView: View {
     }
 
     private func deletePending() {
-        guard let server = pendingDeletion else { return }
+        guard let targets = pendingDeletion else { return }
         do {
-            try model.delete(server)
-            if selection == server.id {
-                selection = nil
-            }
+            try model.delete(targets)
+            selection.subtract(targets.map(\.id))
         } catch {
-            errorState = ErrorState(title: "Не удалось удалить хост", message: error.localizedDescription)
+            errorState = ErrorState(title: "Не удалось удалить хосты", message: error.localizedDescription)
         }
         pendingDeletion = nil
+    }
+
+    /// Массовый перенос выбранных хостов в группу.
+    private func moveSelectedHosts(_ hosts: [ServerConfig], to group: String?) {
+        do {
+            try model.move(hosts, to: group)
+        } catch {
+            errorState = ErrorState(title: "Не удалось переместить хосты", message: error.localizedDescription)
+        }
     }
 
     private func deletePendingGroup() {

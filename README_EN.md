@@ -234,6 +234,9 @@ shell.
 - drag-and-drop of a host into a group: grab the handle in the "Name" column and
   drop the host onto a sidebar group or onto "No group" to ungroup it; that item
   stays visible while the config has groups, so it is always a drop target;
+- multi-row selection (Cmd/Shift+click) and bulk operations: moving the selected
+  hosts to another group (the "Move" toolbar button or a context-menu item) and
+  removing several records with a single confirmation;
 - adding, editing and removing records with field and name-uniqueness validation;
   the editor lets you type a new group or pick an existing one, and a new record
   pre-fills the group selected in the sidebar;

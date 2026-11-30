@@ -206,7 +206,13 @@ final class HostListModel {
     }
 
     func delete(_ config: ServerConfig) throws {
-        try store.remove(named: config.name)
+        try delete([config])
+    }
+
+    /// Удаляет несколько записей за одно обновление конфига.
+    func delete(_ configs: [ServerConfig]) throws {
+        guard !configs.isEmpty else { return }
+        try store.remove(named: configs.map(\.name))
         reload()
     }
 
@@ -214,14 +220,23 @@ final class HostListModel {
     /// Возвращает `true`, если конфиг действительно изменился.
     @discardableResult
     func move(_ config: ServerConfig, to group: String?) throws -> Bool {
+        try move([config], to: group)
+    }
+
+    /// Переносит несколько хостов в группу за одно обновление конфига.
+    /// Возвращает `true`, если конфиг действительно изменился.
+    @discardableResult
+    func move(_ configs: [ServerConfig], to group: String?) throws -> Bool {
         let target = group?.trimmed ?? ""
         let newGroup = target.isEmpty ? nil : target
-        guard newGroup != config.group else { return false }
+        let affected = configs.filter { $0.group != newGroup }
+        guard !affected.isEmpty else { return false }
 
+        let names = affected.map(\.name)
         if let newGroup {
-            try store.update(named: config.name, changes: [("Group", newGroup)])
+            try store.update(named: names, changes: [("Group", newGroup)])
         } else {
-            try store.update(named: config.name, changes: [], removingKeys: ["Group"])
+            try store.update(named: names, changes: [], removingKeys: ["Group"])
         }
         reload()
         return true

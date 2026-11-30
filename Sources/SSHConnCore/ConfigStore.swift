@@ -145,6 +145,40 @@ public struct ConfigStore {
         try write(lines)
     }
 
+    /// Меняет одни и те же поля у нескольких записей за одно чтение и запись файла.
+    /// Записи, которых нет в файле, пропускаются.
+    public func update(
+        named names: [String],
+        changes: [(key: String, value: String)],
+        removingKeys: [String] = []
+    ) throws {
+        guard !names.isEmpty else { return }
+        var lines = try readLines()
+
+        for name in names {
+            guard let target = parseBlocks(lines).first(where: { $0.value("Name") == name }) else {
+                continue
+            }
+            var blockLines = Array(lines[target.range])
+
+            for key in removingKeys {
+                blockLines.removeAll { parseEntry($0)?.key == key }
+            }
+
+            for (key, value) in changes {
+                if let index = blockLines.firstIndex(where: { parseEntry($0)?.key == key }) {
+                    blockLines[index] = "\(key) \(value)"
+                } else {
+                    blockLines.insert("\(key) \(value)", at: insertionIndex(for: key, in: blockLines))
+                }
+            }
+
+            lines.replaceSubrange(target.range, with: blockLines)
+        }
+
+        try write(lines)
+    }
+
     /// Порядок полей в записи: недостающий ключ ставится после предыдущего по порядку.
     private static let fieldOrder = ["Name", "Group", "Host", "Port", "User", "Key"]
 
@@ -173,6 +207,33 @@ public struct ConfigStore {
            lines[cut - 1].trimmingCharacters(in: .whitespaces).isEmpty,
            lines[cut].trimmingCharacters(in: .whitespaces).isEmpty {
             lines.remove(at: cut)
+        }
+
+        try write(lines)
+    }
+
+    /// Удаляет несколько записей за одно чтение и запись файла.
+    /// Записи, которых нет в файле, пропускаются.
+    public func remove(named names: [String]) throws {
+        guard !names.isEmpty else { return }
+        var lines = try readLines()
+
+        // Удаляем блоки снизу вверх, чтобы индексы оставшихся диапазонов не смещались.
+        let targets = parseBlocks(lines)
+            .filter { names.contains($0.value("Name") ?? "") }
+            .sorted { $0.range.lowerBound > $1.range.lowerBound }
+        guard !targets.isEmpty else { return }
+
+        for target in targets {
+            lines.removeSubrange(target.range)
+
+            // Не оставляем двойную пустую строку на месте удалённой записи.
+            let cut = target.range.lowerBound
+            if cut > 0, cut < lines.count,
+               lines[cut - 1].trimmingCharacters(in: .whitespaces).isEmpty,
+               lines[cut].trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.remove(at: cut)
+            }
         }
 
         try write(lines)
